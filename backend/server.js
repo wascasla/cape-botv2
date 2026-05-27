@@ -4,11 +4,13 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
+import crypto from 'crypto';
 
 import { db, initDb } from './db.js';
 import { syncSource, syncAllSources, startScheduler, stopScheduler } from './scheduler.js';
 import { parseTextFile, parsePdfFile, parseHtmlFile, chunkText } from './parser.js';
 import { generateChatResponse } from './rag.js';
+import { embedAndStoreChunks } from './embedder.js';
 
 // Load environmental variables
 dotenv.config();
@@ -219,6 +221,34 @@ app.post('/api/sources/:id/sync', async (req, res) => {
   }
 });
 
+// POST /api/sources/:id/embed - Manually trigger embedding generation for all chunks of a source
+app.post('/api/sources/:id/embed', async (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const source = await db.getSource(id);
+    if (!source) {
+      return res.status(404).json({ success: false, error: 'La fuente no existe.' });
+    }
+
+    const chunks = await db.getChunksBySource(id);
+    if (chunks.length === 0) {
+      return res.status(400).json({ success: false, error: 'Esta fuente no tiene fragmentos indexados. Sincronízala primero.' });
+    }
+
+    await db.addLog(`Re-generación de embeddings iniciada para: ${source.title || source.url} (${chunks.length} fragmentos)`, 'info');
+
+    // Run embedding in background — don't block HTTP response
+    embedAndStoreChunks(id, chunks).catch(err => {
+      console.error('Manual embed async error:', err);
+    });
+
+    res.json({ success: true, message: `Generación de ${chunks.length} embeddings iniciada en segundo plano.` });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // POST /api/chat - Query the chatbot
 app.post('/api/chat', async (req, res) => {
   const { question } = req.body;
@@ -256,6 +286,52 @@ app.post('/api/logs/clear', async (req, res) => {
   }
 });
 
+// ----------------------------------------------------
+// ADMINISTRATOR AUTHENTICATION
+// ----------------------------------------------------
+
+const adminSessions = new Set();
+
+// Middleware to secure administrator endpoints
+export function requireAdmin(req, res, next) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ success: false, error: 'Acceso denegado. Se requiere autenticación de administrador.' });
+  }
+
+  const token = authHeader.split(' ')[1];
+  if (!adminSessions.has(token)) {
+    return res.status(403).json({ success: false, error: 'Sesión inválida o expirada. Por favor, inicia sesión de nuevo.' });
+  }
+
+  next();
+}
+
+// POST /api/auth/login - Admin Authentication login
+app.post('/api/auth/login', (req, res) => {
+  const { username, password } = req.body;
+  const expectedUsername = process.env.ADMIN_USERNAME || 'admin';
+  const expectedPassword = process.env.ADMIN_PASSWORD || 'admincatamarca';
+
+  if (username === expectedUsername && password === expectedPassword) {
+    const token = crypto.randomUUID();
+    adminSessions.add(token);
+    res.json({ success: true, token });
+  } else {
+    res.status(401).json({ success: false, error: 'Usuario o contraseña incorrectos.' });
+  }
+});
+
+// POST /api/auth/logout - Admin session termination
+app.post('/api/auth/logout', (req, res) => {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.split(' ')[1];
+    adminSessions.delete(token);
+  }
+  res.json({ success: true, message: 'Sesión cerrada correctamente.' });
+});
+
 // GET /api/settings - Get settings configuration
 app.get('/api/settings', async (req, res) => {
   try {
@@ -266,15 +342,17 @@ app.get('/api/settings', async (req, res) => {
   }
 });
 
-// POST /api/settings - Save settings and update the scheduler
-app.post('/api/settings', async (req, res) => {
-  const { syncIntervalMinutes, geminiModel, temperature, geminiApiKey } = req.body;
+// POST /api/settings - Save settings and update the scheduler (Protected by requireAdmin)
+app.post('/api/settings', requireAdmin, async (req, res) => {
+  const { syncIntervalMinutes, geminiModel, temperature, geminiApiKey, schedulerEnabled, botName } = req.body;
 
   try {
     const updated = await db.saveSettings({
       syncIntervalMinutes: parseFloat(syncIntervalMinutes || 60),
       geminiModel: geminiModel || 'gemini-1.5-flash',
-      temperature: parseFloat(temperature || 0.2)
+      temperature: parseFloat(temperature || 0.2),
+      schedulerEnabled: schedulerEnabled !== undefined ? String(schedulerEnabled) : 'true',
+      botName: botName || 'Cape-Bot'
     });
 
     // If API Key is provided in UI, we can update it in the process memory and .env file
@@ -350,7 +428,7 @@ app.get('/widget/demo', (req, res) => {
 app.listen(PORT, async () => {
   console.log(`====================================================`);
   console.log(`🚀 Cape-Bot v2 Server running on http://localhost:${PORT}`);
-  console.log(`📂 Database: ${path.join(process.env.DATA_DIR || './data', 'db.json')}`);
+  console.log(`🗄️  Database: PostgreSQL (${process.env.PG_HOST || 'localhost'}:${process.env.PG_PORT || '5432'}/${process.env.PG_DATABASE || 'cape_bot'})`);
   console.log(`====================================================`);
   
   // Start the sync check schedule

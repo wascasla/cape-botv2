@@ -1,6 +1,7 @@
 import { db } from './db.js';
 import { scrapeWebsite, computeHash } from './scraper.js';
 import { chunkText } from './parser.js';
+import { embedAndStoreChunks } from './embedder.js';
 
 let schedulerIntervalId = null;
 let isSyncingActive = false;
@@ -49,8 +50,8 @@ export async function syncSource(source) {
         allChunks.push(...pageChunks);
       }
 
-      // 4. Save to Database
-      db.saveChunks(sourceId, allChunks);
+      // 4. Save chunks to Database
+      const savedChunks = await db.saveChunks(sourceId, allChunks);
       db.updateSource(sourceId, {
         status: isFirstTime ? 'synced' : 'changed',
         lastCrawl: new Date().toISOString(),
@@ -60,10 +61,17 @@ export async function syncSource(source) {
       });
 
       const logMsg = isFirstTime 
-        ? `Indexación inicial exitosa de "${startUrl}". Extranjeros ${allChunks.length} fragmentos en ${pages.length} páginas.`
+        ? `Indexación inicial exitosa de "${startUrl}". Extraídos ${allChunks.length} fragmentos en ${pages.length} páginas.`
         : `¡Cambios detectados en "${startUrl}"! Sincronización automática completada. Se actualizaron ${allChunks.length} fragmentos en ${pages.length} páginas.`;
       
       db.addLog(logMsg, 'success');
+
+      // 5. Generate and store vector embeddings (runs async in background, non-blocking)
+      embedAndStoreChunks(sourceId, savedChunks).catch(err => {
+        console.error(`Embedding failed for source ${sourceId}:`, err.message);
+        db.addLog(`Error al generar embeddings para "${startUrl}": ${err.message}`, 'warn');
+      });
+
       return true;
     } else {
       // No changes detected
@@ -131,6 +139,11 @@ export async function startScheduler() {
   stopScheduler(); // safety reset
 
   const settings = await db.getSettings();
+  if (settings.schedulerEnabled === false || settings.schedulerEnabled === 'false') {
+    await db.addLog('El Planificador de sincronización automático está DESACTIVADO (Pausado).', 'warn');
+    return;
+  }
+
   const intervalMinutes = parseFloat(settings.syncIntervalMinutes || process.env.SYNC_INTERVAL_MINUTES || 60);
   const intervalMs = intervalMinutes * 60 * 1000;
 

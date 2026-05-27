@@ -11,6 +11,32 @@ export function computeHash(text) {
 // Utility to sleep between requests
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
+// Pool of realistic User-Agent strings to rotate and avoid bot fingerprinting
+const USER_AGENTS = [
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:125.0) Gecko/20100101 Firefox/125.0',
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15',
+];
+
+function getRandomUserAgent() {
+  return USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
+}
+
+// Detect if a page response is actually a Cloudflare or bot-challenge page
+function isSecurityChallengePage(html) {
+  const lowerHtml = html.toLowerCase();
+  return (
+    lowerHtml.includes('cf-browser-verification') ||
+    lowerHtml.includes('cloudflare') && lowerHtml.includes('challenge') ||
+    lowerHtml.includes('verificación de seguridad') ||
+    lowerHtml.includes('security check') ||
+    lowerHtml.includes('just a moment') ||
+    lowerHtml.includes('enable javascript and cookies')
+  );
+}
+
 // Format relative URLs into absolute ones
 function normalizeUrl(baseUrl, relativeUrl) {
   try {
@@ -90,41 +116,96 @@ function extractLinks(html, pageUrl, baseDomain) {
 
 /**
  * Crawl a specific URL using a Playwright browser page and extract info.
- * Shares a single browser context across all pages for performance.
+ * Includes retry logic with exponential backoff for transient failures.
  * @param {import('playwright').BrowserContext} context - Playwright browser context
  * @param {string} url - URL to crawl
  * @param {string} baseDomain - The root domain to restrict crawling to
+ * @param {number} maxRetries - Number of retries on transient errors
  */
-async function fetchPage(context, url, baseDomain) {
-  const page = await context.newPage();
-  
-  try {
-    const response = await page.goto(url, {
-      waitUntil: 'load',
-      timeout: 30000,
+async function fetchPage(context, url, baseDomain, maxRetries = 2) {
+  let lastError = null;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const page = await context.newPage();
+
+    // Rotate User-Agent on each attempt to avoid fingerprinting
+    await page.setExtraHTTPHeaders({
+      'User-Agent': getRandomUserAgent(),
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+      'Accept-Language': 'es-AR,es;q=0.9,en;q=0.8',
+      'Accept-Encoding': 'gzip, deflate, br',
     });
 
-    const statusCode = response ? response.status() : 0;
-
-    // Wait for dynamic content (React/Vue/Angular SPA rendering)
     try {
-      // Wait for content to appear inside common SPA root containers
-      await page.waitForSelector('body *:not(script):not(style)', { timeout: 6000 });
-    } catch (e) {
-      // If no content appears in time, wait a short grace period anyway
-      await sleep(1500);
+      const response = await page.goto(url, {
+        waitUntil: 'load',
+        timeout: 30000,
+      });
+
+      const statusCode = response ? response.status() : 0;
+
+      // On rate-limit or server errors, retry with backoff
+      if (statusCode === 429 || statusCode >= 500) {
+        const backoffMs = Math.pow(2, attempt) * 1500;
+        console.warn(`[Scraper] HTTP ${statusCode} on attempt ${attempt + 1} for ${url}. Retrying in ${backoffMs}ms...`);
+        await page.close();
+        await sleep(backoffMs);
+        lastError = new Error(`HTTP ${statusCode}`);
+        continue;
+      }
+
+      // 403 means likely blocked — retry with new UA after longer wait
+      if (statusCode === 403) {
+        const backoffMs = Math.pow(2, attempt) * 2500;
+        console.warn(`[Scraper] HTTP 403 (blocked) on attempt ${attempt + 1} for ${url}. Retrying in ${backoffMs}ms...`);
+        await page.close();
+        await sleep(backoffMs);
+        lastError = new Error(`HTTP 403 - Acceso bloqueado`);
+        continue;
+      }
+
+      // Wait for dynamic content (React/Vue/Angular SPA rendering)
+      try {
+        await page.waitForSelector('body *:not(script):not(style)', { timeout: 8000 });
+      } catch (e) {
+        // If no content appears in time, wait a short grace period anyway
+        await sleep(2000);
+      }
+
+      // Get the fully rendered HTML (post-JS execution)
+      const html = await page.content();
+
+      // Detect Cloudflare/security challenge pages
+      if (isSecurityChallengePage(html)) {
+        console.warn(`[Scraper] Security challenge page detected on attempt ${attempt + 1} for ${url}.`);
+        await page.close();
+        if (attempt < maxRetries) {
+          await sleep(Math.pow(2, attempt) * 3000);
+          lastError = new Error('Security challenge (Cloudflare)');
+          continue;
+        }
+        // All retries exhausted — return what we have (empty text)
+        return { title: url, text: '', links: [], status: statusCode };
+      }
+
+      const { title, text } = cleanHtmlAndGetText(html);
+      const links = extractLinks(html, url, baseDomain);
+
+      return { title, text, links, status: statusCode };
+
+    } catch (err) {
+      lastError = err;
+      await page.close().catch(() => {});
+
+      if (attempt < maxRetries) {
+        const backoffMs = Math.pow(2, attempt) * 1500;
+        console.warn(`[Scraper] Error on attempt ${attempt + 1} for ${url}: ${err.message}. Retrying in ${backoffMs}ms...`);
+        await sleep(backoffMs);
+      }
     }
-
-    // Get the fully rendered HTML (post-JS execution)
-    const html = await page.content();
-
-    const { title, text } = cleanHtmlAndGetText(html);
-    const links = extractLinks(html, url, baseDomain);
-
-    return { title, text, links, status: statusCode };
-  } finally {
-    await page.close();
   }
+
+  throw lastError || new Error(`Failed to fetch ${url} after ${maxRetries + 1} attempts`);
 }
 
 /**
@@ -148,18 +229,23 @@ export async function scrapeWebsite(startUrl, maxDepth = 1, sourceId = null) {
   // Launch a single browser instance for all pages in this crawl (efficient)
   const browser = await chromium.launch({
     headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+    args: [
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-dev-shm-usage',
+      '--disable-blink-features=AutomationControlled',  // Hide automation flags
+    ],
   });
 
   // Create a persistent context with realistic browser fingerprint
+  // User-Agent is rotated per-page inside fetchPage() for better evasion
   const context = await browser.newContext({
-    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-    viewport: { width: 1280, height: 720 },
-    locale: 'es-ES',
-    extraHTTPHeaders: {
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-      'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8',
-    },
+    userAgent: getRandomUserAgent(),
+    viewport: { width: 1280, height: 800 },
+    locale: 'es-AR',
+    timezoneId: 'America/Argentina/Buenos_Aires',
+    // Disable webdriver flag that some anti-bot systems detect
+    javaScriptEnabled: true,
   });
 
   try {

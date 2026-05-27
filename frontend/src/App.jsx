@@ -20,7 +20,10 @@ import {
   Layers,
   Sparkles,
   Send,
-  X
+  X,
+  Zap,
+  Lock,
+  LogOut
 } from 'lucide-react';
 
 const API_BASE = 'http://localhost:3001';
@@ -103,7 +106,8 @@ export default function App() {
   const [settings, setSettings] = useState({
     syncIntervalMinutes: 60,
     geminiModel: 'gemini-2.0-flash',
-    temperature: 0.2
+    temperature: 0.2,
+    schedulerEnabled: true
   });
   const [stats, setStats] = useState({
     totalWeb: 0,
@@ -143,8 +147,16 @@ export default function App() {
     syncIntervalMinutes: 60,
     geminiModel: 'gemini-2.0-flash',
     temperature: 0.2,
-    geminiApiKey: ''
+    geminiApiKey: '',
+    schedulerEnabled: true,
+    botName: 'Cape-Bot'
   });
+
+  // Admin Authentication State
+  const [adminToken, setAdminToken] = useState(localStorage.getItem('cape_bot_admin_token') || '');
+  const [adminUsernameInput, setAdminUsernameInput] = useState('');
+  const [adminPasswordInput, setAdminPasswordInput] = useState('');
+  const [isAuthLoading, setIsAuthLoading] = useState(false);
 
   // Global loading states
   const [globalLoading, setGlobalLoading] = useState(false);
@@ -236,7 +248,9 @@ export default function App() {
           syncIntervalMinutes: data.settings.syncIntervalMinutes,
           geminiModel: data.settings.geminiModel,
           temperature: data.settings.temperature,
-          geminiApiKey: '' // do not show API key in UI directly for security
+          geminiApiKey: '', // do not show API key in UI directly for security
+          schedulerEnabled: data.settings.schedulerEnabled !== false,
+          botName: data.settings.botName || 'Cape-Bot'
         });
       }
     } catch (err) {
@@ -385,6 +399,25 @@ export default function App() {
     }
   };
 
+  // API Call: Manually trigger embedding generation for a source
+  const handleEmbedSource = async (id, title) => {
+    try {
+      showToast(`Generando embeddings para "${title}"...`);
+      const res = await fetch(`${API_BASE}/api/sources/${id}/embed`, {
+        method: 'POST'
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast(data.message || 'Embeddings iniciados en segundo plano.');
+        fetchLogs();
+      } else {
+        showToast(data.error || 'Error al generar embeddings', 'error');
+      }
+    } catch (err) {
+      showToast('Error de conexión al generar embeddings.', 'error');
+    }
+  };
+
   // API Call: Chat prompt submit
   const handleChatSubmit = async (e) => {
     e.preventDefault();
@@ -460,16 +493,81 @@ export default function App() {
     }
   };
 
+  // API Call: Admin Login
+  const handleAdminLogin = async (e) => {
+    e.preventDefault();
+    if (!adminUsernameInput || !adminPasswordInput) {
+      showToast('Por favor completa todos los campos.', 'warn');
+      return;
+    }
+    
+    try {
+      setIsAuthLoading(true);
+      const res = await fetch(`${API_BASE}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: adminUsernameInput, password: adminPasswordInput })
+      });
+      const data = await res.json();
+      setIsAuthLoading(false);
+      
+      if (data.success && data.token) {
+        setAdminToken(data.token);
+        localStorage.setItem('cape_bot_admin_token', data.token);
+        showToast('Sesión iniciada con éxito. ¡Bienvenido, Administrador!', 'success');
+        setAdminUsernameInput('');
+        setAdminPasswordInput('');
+        fetchSettings();
+      } else {
+        showToast(data.error || 'Credenciales incorrectas.', 'error');
+      }
+    } catch (err) {
+      setIsAuthLoading(false);
+      showToast('Error al conectar con el servidor de autenticación.', 'error');
+    }
+  };
+
+  // API Call: Admin Logout
+  const handleAdminLogout = async () => {
+    try {
+      await fetch(`${API_BASE}/api/auth/logout`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${adminToken}` }
+      });
+    } catch (e) {
+      console.warn('Silent logout failed', e);
+    }
+    setAdminToken('');
+    localStorage.removeItem('cape_bot_admin_token');
+    showToast('Sesión cerrada con éxito.');
+  };
+
   // API Call: Save System Settings
   const handleSaveSettings = async (e) => {
     e.preventDefault();
     try {
       setGlobalLoading(true);
+      const headers = { 
+        'Content-Type': 'application/json' 
+      };
+      if (adminToken) {
+        headers['Authorization'] = `Bearer ${adminToken}`;
+      }
+
       const res = await fetch(`${API_BASE}/api/settings`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(settingsForm)
       });
+
+      if (res.status === 401 || res.status === 403) {
+        setAdminToken('');
+        localStorage.removeItem('cape_bot_admin_token');
+        showToast('Sesión de administrador expirada o incorrecta. Por favor, inicia sesión de nuevo.', 'error');
+        setGlobalLoading(false);
+        return;
+      }
+
       const data = await res.json();
       setGlobalLoading(false);
 
@@ -494,6 +592,93 @@ export default function App() {
     showToast('Código de integración copiado al portapapeles.');
     setTimeout(() => setCopiedSnippet(false), 2000);
   };
+
+  if (!adminToken) {
+    return (
+      <div className="app-container" style={{ justifyContent: 'center', alignItems: 'center' }}>
+        {/* Toast Alert Notification */}
+        {notification && (
+          <div style={{
+            position: 'fixed',
+            top: '24px',
+            right: '24px',
+            backgroundColor: notification.type === 'error' ? 'rgba(239, 68, 68, 0.95)' : 'rgba(16, 185, 129, 0.95)',
+            color: '#ffffff',
+            padding: '12px 24px',
+            borderRadius: '12px',
+            zIndex: 999999,
+            fontFamily: 'var(--font-body)',
+            fontSize: '14px',
+            fontWeight: 600,
+            boxShadow: '0 10px 25px rgba(0,0,0,0.3)',
+            backdropFilter: 'var(--glass-blur)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            animation: 'fade-slide 0.3s cubic-bezier(0.16, 1, 0.3, 1) both'
+          }}>
+            {notification.type === 'error' ? <AlertTriangle size={18} /> : <Check size={18} />}
+            {notification.message}
+          </div>
+        )}
+
+        <div className="glass-card" style={{ width: '100%', maxWidth: '420px', padding: '40px', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+          <div className="sidebar-branding" style={{ border: 'none', padding: 0, justifyContent: 'center' }}>
+            <div className="logo-icon">
+              <Sparkles size={22} />
+            </div>
+            <div className="logo-text">
+              <h2>Cape-Bot</h2>
+              <span>Knowledge Suite v2</span>
+            </div>
+          </div>
+
+          <div style={{ textAlign: 'center' }}>
+            <h3 style={{ fontSize: '20px', fontWeight: 700, marginBottom: '8px' }}>Acceso Administrativo</h3>
+            <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>Por favor inicia sesión para continuar</p>
+          </div>
+
+          <form onSubmit={handleAdminLogin} style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+            <div className="input-group" style={{ marginBottom: 0 }}>
+              <label>Nombre de Usuario</label>
+              <input 
+                type="text" 
+                placeholder="Ej: admin" 
+                value={adminUsernameInput}
+                onChange={(e) => setAdminUsernameInput(e.target.value)}
+                required
+                disabled={isAuthLoading}
+              />
+            </div>
+            
+            <div className="input-group" style={{ marginBottom: 0 }}>
+              <label>Contraseña</label>
+              <input 
+                type="password" 
+                placeholder="••••••••••••" 
+                value={adminPasswordInput}
+                onChange={(e) => setAdminPasswordInput(e.target.value)}
+                required
+                disabled={isAuthLoading}
+              />
+            </div>
+
+            <button type="submit" className="btn btn-primary" style={{ width: '100%', marginTop: '8px' }} disabled={isAuthLoading}>
+              {isAuthLoading ? (
+                <>
+                  <RefreshCw size={16} className="spin-anim" /> Verificando...
+                </>
+              ) : (
+                <>
+                  <Lock size={16} /> Iniciar Sesión
+                </>
+              )}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="app-container">
@@ -575,6 +760,15 @@ export default function App() {
           >
             <Settings size={18} />
             Configuración
+          </div>
+
+          <div 
+            className="menu-item"
+            onClick={handleAdminLogout}
+            style={{ marginTop: 'auto', color: 'var(--error)', borderColor: 'rgba(239, 68, 68, 0.15)' }}
+          >
+            <LogOut size={18} />
+            Cerrar Sesión
           </div>
         </nav>
 
@@ -755,20 +949,28 @@ export default function App() {
                       <h3><Shield size={18} color="var(--primary)" />Estado del Sistema de Memoria</h3>
                     </div>
                     <p style={{ fontSize: '14px', color: 'var(--text-muted)', lineHeight: '1.6', marginBottom: '20px' }}>
-                       Cape-Bot v2 utiliza un motor de almacenamiento local en archivos JSON planos de alta velocidad. Toda la información web y documental que indexas se limpia y divide en fragmentos textuales optimizados para el consumo inteligente de tokens.
+                      Cape-Bot v2 usa <strong>PostgreSQL + pgvector</strong> para búsqueda semántica vectorial. Los chunks indexados se embeben automáticamente con OpenRouter tras cada sincronización.
                     </p>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid var(--border-color)', paddingBottom: '8px', fontSize: '13px' }}>
                         <span style={{ color: 'var(--text-muted)' }}>Scheduler Automático:</span>
-                        <span style={{ fontWeight: 600, color: 'var(--success)' }}>🟢 ACTIVO (Cada {settings.syncIntervalMinutes} min)</span>
+                        {settings.schedulerEnabled !== false ? (
+                          <span style={{ fontWeight: 600, color: 'var(--success)' }}>🟢 ACTIVO (Cada {settings.syncIntervalMinutes} min)</span>
+                        ) : (
+                          <span style={{ fontWeight: 600, color: 'var(--danger, #ef4444)' }}>🔴 INACTIVO (Desactivado)</span>
+                        )}
                       </div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid var(--border-color)', paddingBottom: '8px', fontSize: '13px' }}>
-                        <span style={{ color: 'var(--text-muted)' }}>Modelo Gemini Configurado:</span>
-                        <span style={{ fontWeight: 600, color: 'var(--primary)' }}>🤖 {settings.geminiModel}</span>
+                        <span style={{ color: 'var(--text-muted)' }}>Modelo de Chat:</span>
+                        <span style={{ fontWeight: 600, color: 'var(--primary)', fontSize: '11px', fontFamily: 'monospace' }}>🤖 {settings.chatModel || 'minimax/minimax-m2.5'}</span>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid var(--border-color)', paddingBottom: '8px', fontSize: '13px' }}>
+                        <span style={{ color: 'var(--text-muted)' }}>Modelo de Embeddings:</span>
+                        <span style={{ fontWeight: 600, color: 'var(--secondary)', fontSize: '11px', fontFamily: 'monospace' }}>🔢 {settings.embeddingModel || 'openai/text-embedding-3-small'}</span>
                       </div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', paddingBottom: '8px', fontSize: '13px' }}>
-                        <span style={{ color: 'var(--text-muted)' }}>Ruta de Base de Datos:</span>
-                        <span style={{ fontFamily: 'monospace', fontSize: '11px', color: 'var(--text-dark)' }}>/backend/data/db.json</span>
+                        <span style={{ color: 'var(--text-muted)' }}>Base de Datos:</span>
+                        <span style={{ fontFamily: 'monospace', fontSize: '11px', color: 'var(--text-dark)' }}>PostgreSQL + pgvector</span>
                       </div>
                     </div>
                   </div>
@@ -845,7 +1047,7 @@ export default function App() {
                               )}
                             </td>
                             <td>
-                              <div style={{ display: 'flex', gap: '8px' }}>
+                              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                                 {src.type === 'web' && (
                                   <button 
                                     className="btn btn-sm"
@@ -853,9 +1055,18 @@ export default function App() {
                                     onClick={() => handleForceSync(src.id, src.title)}
                                     disabled={src.status === 'indexing'}
                                   >
-                                    <RefreshCw size={12} className={src.status === 'indexing' ? 'spin-anim' : ''} /> Sincronizar
+                                    <RefreshCw size={12} className={src.status === 'indexing' ? 'spin-anim' : ''} /> Sync
                                   </button>
                                 )}
+                                <button 
+                                  className="btn btn-sm"
+                                  title="Re-generar embeddings vectoriales para búsqueda semántica"
+                                  onClick={() => handleEmbedSource(src.id, src.title)}
+                                  disabled={src.status === 'indexing' || (src.chunksCount || 0) === 0}
+                                  style={{ background: 'rgba(245,158,11,0.15)', borderColor: 'rgba(245,158,11,0.4)', color: '#f59e0b' }}
+                                >
+                                  <Zap size={12} /> Embeber
+                                </button>
                                 <button 
                                   className="btn btn-sm btn-danger"
                                   title="Eliminar de la base de conocimiento"
@@ -1022,12 +1233,27 @@ export default function App() {
           {/* 4. SETTINGS CONFIG VIEW */}
           {activeTab === 'settings' && (
             <div className="glass-card" style={{ maxWidth: '720px', margin: '0 auto' }}>
-              <div className="card-header">
-                <h3><Settings size={18} />Parámetros del Motor de Búsqueda RAG</h3>
+              <div className="card-header" style={{ borderBottom: '1px solid var(--border-color)', paddingBottom: '16px', marginBottom: '20px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Settings size={18} color="var(--primary)" />
+                  <h3 style={{ margin: 0 }}>Parámetros del Motor de Búsqueda RAG</h3>
+                </div>
               </div>
-              
               <form onSubmit={handleSaveSettings} style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                
+                <div className="input-group">
+                  <label>Nombre del Bot / Asistente Virtual</label>
+                  <input 
+                    type="text" 
+                    placeholder="Ej: Cape-Bot" 
+                    value={settingsForm.botName}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, botName: e.target.value })}
+                    required
+                  />
+                  <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
+                    *Nombre oficial con el que el chatbot se identificará ante los usuarios finales.
+                  </span>
+                </div>
+
                 <div className="input-group">
                   <label>Google Gemini API Key (Requerido para Respuestas de IA)</label>
                   <input 
@@ -1054,7 +1280,21 @@ export default function App() {
                 </div>
 
                 <div className="input-group">
-                  <label>Intervalo de Planificación de Cambios (Minutos)</label>
+                  <label>Estado del Scheduler Automático</label>
+                  <select 
+                    value={settingsForm.schedulerEnabled ? 'true' : 'false'}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, schedulerEnabled: e.target.value === 'true' })}
+                  >
+                    <option value="true">Activo (Sincronización periódica en segundo plano)</option>
+                    <option value="false">Desactivado (Sincronización manual únicamente)</option>
+                  </select>
+                  <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
+                    *Desactiva el planificador automático si prefieres actualizar manualmente las páginas web usando el botón 🔄 o para evitar cualquier consumo de red y tokens en segundo plano.
+                  </span>
+                </div>
+
+                <div className="input-group">
+                  <label>Intervalo de Sincronización (Minutos)</label>
                   <input 
                     type="number" 
                     min="5" 

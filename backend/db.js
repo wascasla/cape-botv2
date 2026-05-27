@@ -92,6 +92,8 @@ export async function initDb() {
       chatModel: process.env.CHAT_MODEL || 'minimax/minimax-m2.5',
       embeddingModel: process.env.EMBEDDING_MODEL || 'openai/text-embedding-3-small',
       temperature: '0.2',
+      schedulerEnabled: 'true',
+      botName: 'Cape-Bot',
     };
 
     for (const [key, value] of Object.entries(defaultSettings)) {
@@ -100,7 +102,6 @@ export async function initDb() {
         [key, value]
       );
     }
-
     // Seed initial log
     await client.query(`
       INSERT INTO logs (id, message, type)
@@ -326,6 +327,8 @@ export const db = {
       chatModel: raw.chatModel || (process.env.CHAT_MODEL || 'minimax/minimax-m2.5'),
       embeddingModel: raw.embeddingModel || (process.env.EMBEDDING_MODEL || 'openai/text-embedding-3-small'),
       temperature: parseFloat(raw.temperature || '0.2'),
+      schedulerEnabled: raw.schedulerEnabled !== 'false',
+      botName: raw.botName || 'Cape-Bot',
     };
   },
 

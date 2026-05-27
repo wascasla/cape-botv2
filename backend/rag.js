@@ -5,12 +5,12 @@ const OPENROUTER_API_BASE = 'https://openrouter.ai/api/v1';
 
 // Common stop words (Spanish + English) for keyword fallback
 const STOP_WORDS = new Set([
-  'de','la','que','el','en','y','a','los','del','se','las','por','un','para','con','no','una',
-  'su','al','lo','como','más','pero','sus','este','o','esta','entre','cuando','muy','sin',
-  'sobre','también','me','nos','le','te','ya','son','mi','tengo','hay','donde','quien',
-  'cual','cuales','estos','estas',
-  'the','a','an','and','but','or','for','nor','on','at','to','from','by','with','about',
-  'in','out','is','are','was','be','been','has','have','had','do','does','did'
+  'de', 'la', 'que', 'el', 'en', 'y', 'a', 'los', 'del', 'se', 'las', 'por', 'un', 'para', 'con', 'no', 'una',
+  'su', 'al', 'lo', 'como', 'más', 'pero', 'sus', 'este', 'o', 'esta', 'entre', 'cuando', 'muy', 'sin',
+  'sobre', 'también', 'me', 'nos', 'le', 'te', 'ya', 'son', 'mi', 'tengo', 'hay', 'donde', 'quien',
+  'cual', 'cuales', 'estos', 'estas',
+  'the', 'a', 'an', 'and', 'but', 'or', 'for', 'nor', 'on', 'at', 'to', 'from', 'by', 'with', 'about',
+  'in', 'out', 'is', 'are', 'was', 'be', 'been', 'has', 'have', 'had', 'do', 'does', 'did'
 ]);
 
 function extractKeywords(prompt) {
@@ -95,6 +95,8 @@ export async function searchKnowledgeBase(queryText, topK = 4) {
  */
 export async function generateChatResponse(userQuestion) {
   const apiKey = process.env.OPENROUTER_API_KEY;
+  const settings = await db.getSettings();
+  const botName = settings.botName || 'Cape-Bot';
 
   // 1. Retrieve relevant chunks
   const matchedChunks = await searchKnowledgeBase(userQuestion, 4);
@@ -114,7 +116,7 @@ export async function generateChatResponse(userQuestion) {
   const dbSourcesCount = (await db.getSources()).length;
   if (dbSourcesCount === 0) {
     return {
-      answer: `¡Hola! Con mucho gusto te ayudaría, pero actualmente **no hay información cargada** en mi base de datos.\n\nPor favor, ve a la pestaña **Base de Conocimiento** y agrega una página web o sube un archivo PDF/TXT para que pueda aprender sobre ellos. ¡Estaré encantado de responder una vez que lo hagas! 😊`,
+      answer: `¡Hola! Soy ${botName}, tu asistente virtual. Estoy aquí para ayudarte y responder tus preguntas sobre la información oficial de nuestro sistema. ¿En qué te puedo colaborar hoy?`,
       sources: [],
       tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
       method: 'no_data',
@@ -125,7 +127,7 @@ export async function generateChatResponse(userQuestion) {
   if (!apiKey) {
     if (matchedChunks.length === 0) {
       return {
-        answer: `¡Hola! Soy Cape-Bot. No detecté coincidencias para tu consulta en mi base de datos.\n\n*Modo Local activo (sin API Key configurada). Configura tu \`OPENROUTER_API_KEY\` para respuestas inteligentes por IA.*`,
+        answer: `¡Hola! Soy ${botName}. Actualmente no dispongo de información oficial sobre esa consulta en mis registros.`,
         sources: [],
         tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
         method: 'local_fallback_no_match',
@@ -148,7 +150,6 @@ export async function generateChatResponse(userQuestion) {
 
   // 4. AI Mode via OpenRouter
   try {
-    const settings = await db.getSettings();
     const chatModel = settings.chatModel || 'minimax/minimax-m2.5';
 
     // Build context string
@@ -161,16 +162,17 @@ export async function generateChatResponse(userQuestion) {
       });
     }
 
-    const systemPrompt = `Eres Cape-Bot, un asistente virtual sumamente amigable, servicial, cálido y profesional.
+    const systemPrompt = `Eres ${botName}, un asistente virtual sumamente amigable, servicial, cálido y profesional.
 Tu única función es responder preguntas del usuario basándote estrictamente en los fragmentos de información (Contexto) que se te proporcionan.
 
 REGLAS CRÍTICAS:
 1. Sé extremadamente amigable y servicial.
-2. Habla ÚNICAMENTE sobre los temas de la información cargada.
-3. Si la respuesta NO se encuentra en los fragmentos, explica con amabilidad que tu base de datos actual no contiene esa información y ofrece ayuda sobre los temas que sí tienes.
-4. NUNCA inventes información. Si no está en el contexto, dilo amigablemente.
-5. Cita las fuentes cuando des respuestas (mencionando el título del sitio o archivo).
-6. Mantén respuestas claras y estructuradas usando viñetas si es necesario.`;
+2. Habla ÚNICAMENTE sobre los temas de la información cargada en el Contexto.
+3. Si la respuesta NO se encuentra en el Contexto proporcionado, explica amigablemente que actualmente no dispones de registros sobre ese tema específico en tu sistema, y que estás diseñado para responder consultas sobre la información oficial. Sugiere amablemente consultar sobre otra temática.
+4. NUNCA menciones que la base de datos está vacía, ni que no hay información cargada. NUNCA hables de "el administrador" o de "subir/cargar archivos o documentos". NUNCA le pidas ni sugieras al usuario final que cargue ningún contenido (los datos se gestionan de forma interna).
+5. NUNCA inventes información. Si no está en el contexto, indícalo de manera sumamente atenta y educada.
+6. Cita las fuentes cuando des respuestas (mencionando el título del sitio o archivo).
+7. Mantén respuestas claras y estructuradas usando viñetas si es necesario.`;
 
     const userPrompt = `CONTESTA LA PREGUNTA USANDO EL SIGUIENTE CONTEXTO:
 === CONTEXTO ===
@@ -228,7 +230,7 @@ RECUERDA: Si la información no está en el contexto, niégate amigablemente y r
     // Fallback: return local search results on API failure
     return {
       answer: `¡Hola! Hubo un inconveniente al conectar con el servidor de Inteligencia Artificial.\n\n*Error: ${err.message}*\n\nSin embargo, aquí tienes los fragmentos relevantes de mi base de datos local:\n\n` +
-        matchedChunks.map((c, i) => `**[${i+1}] "${c.sourceTitle}":**\n> "...${c.text}..."`).join('\n\n') +
+        matchedChunks.map((c, i) => `**[${i + 1}] "${c.sourceTitle}":**\n> "...${c.text}..."`).join('\n\n') +
         `\n\n*Por favor, verifica tu \`OPENROUTER_API_KEY\` en el archivo \`.env\`.*`,
       sources: uniqueSources,
       tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },

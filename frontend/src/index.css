@@ -301,7 +301,7 @@ h1, h2, h3, h4, h5, h6 {
   gap: 12px;
 }
 
-input[type="text"], input[type="number"], select, textarea {
+input[type="text"], input[type="number"], input[type="password"], select, textarea {
   background-color: rgba(255, 255, 255, 0.04);
   border: 1px solid var(--border-color);
   border-radius: 12px;
@@ -314,7 +314,7 @@ input[type="text"], input[type="number"], select, textarea {
   width: 100%;
 }
 
-input[type="text"]:focus, input[type="number"]:focus, select:focus, textarea:focus {
+input[type="text"]:focus, input[type="number"]:focus, input[type="password"]:focus, select:focus, textarea:focus {
   border-color: var(--primary);
   background-color: rgba(255, 255, 255, 0.06);
   box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.15);
