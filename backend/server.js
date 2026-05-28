@@ -422,6 +422,22 @@ app.get('/widget/demo', (req, res) => {
 });
 
 // ----------------------------------------------------
+// FRONTEND STATIC HOSTING (PRODUCTION)
+// ----------------------------------------------------
+
+const frontendDistPath = path.join(__dirname, '..', 'frontend', 'dist');
+if (fs.existsSync(frontendDistPath)) {
+  app.use(express.static(frontendDistPath));
+  app.get('*', (req, res, next) => {
+    // Pass API and Widget routes to other routers
+    if (req.path.startsWith('/api/') || req.path.startsWith('/widget/')) {
+      return next();
+    }
+    res.sendFile(path.join(frontendDistPath, 'index.html'));
+  });
+}
+
+// ----------------------------------------------------
 // STARTUP SERVER
 // ----------------------------------------------------
 
