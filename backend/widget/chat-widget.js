@@ -10,7 +10,15 @@
   })();
 
   // Parse customization options
-  const defaultApiUrl = 'http://localhost:3001';
+  const currentScriptSrc = currentScript ? currentScript.src : '';
+  let defaultApiUrl = 'http://localhost:3001';
+  if (currentScriptSrc) {
+    try {
+      defaultApiUrl = new URL(currentScriptSrc).origin;
+    } catch (e) {
+      console.warn('Failed to parse script origin, falling back to default API url');
+    }
+  }
   const apiUrl = currentScript.getAttribute('data-api') || defaultApiUrl;
   const themeColor = currentScript.getAttribute('data-color') || '#0ea5e9'; // standard Sky Blue
   const chatTitle = currentScript.getAttribute('data-title') || 'Asistente Catamarca';
