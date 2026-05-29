@@ -26,7 +26,7 @@ import {
   LogOut
 } from 'lucide-react';
 
-const API_BASE = 'http://localhost:3001';
+const API_BASE = import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? 'http://localhost:3001' : window.location.origin);
 
 /**
  * Mini Markdown renderer — handles bold, italic, headings, bullets, code snippets
